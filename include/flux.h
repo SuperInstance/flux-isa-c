@@ -126,7 +126,7 @@ typedef struct {
 int  flux_vm_init(flux_vm_t *vm, int trace_cap);
 /* Execute bytecode on vm, result written to *out. Returns 0 on success.
    Returns -6 after vm->max_steps instructions. init sets FLUX_STEPS_DEFAULT;
-   a value <= 0 means the default. */
+   a value <= 0 means the default. Returns -7 if PUSH does not fit on the stack. */
 int  flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out);
 /* Release VM resources. */
 void flux_vm_destroy(flux_vm_t *vm);

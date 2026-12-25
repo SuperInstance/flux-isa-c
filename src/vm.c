@@ -6,6 +6,12 @@
 
 /* ── Helpers ──────────────────────────────────────────────────────── */
 
+/* Whether a value counts as "yes" for a constraint. Not a number does not:
+   nan != 0 is true in C, and a broken sensor must not meet a constraint. */
+static int holds(double value) {
+    return value != 0.0 && value == value;
+}
+
 static void trace_push(flux_vm_t *vm, int step, flux_opcode_t opcode,
                         const double *sb, int sb_len,
                         const double *sa, int sa_len,
@@ -159,13 +165,13 @@ int flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out
         case FLUX_ASSERT:
             if (vm->sp < 1) return -1;
             vm->constraint_checks++;
-            constraint = (vm->stack[vm->sp - 1] != 0.0) ? 1 : 0;
+            constraint = holds(vm->stack[vm->sp - 1]);
             if (!constraint) vm->constraint_failures++;
             break;
         case FLUX_CHECK:
             if (vm->sp < 1) return -1;
             vm->constraint_checks++;
-            constraint = (vm->stack[vm->sp - 1] != 0.0) ? 1 : 0;
+            constraint = holds(vm->stack[vm->sp - 1]);
             if (!constraint) vm->constraint_failures++;
             break;
         case FLUX_VALIDATE:
@@ -229,7 +235,8 @@ int flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out
             }
             break;
         case FLUX_PUSH:
-            for (int i = 0; i < inst->operand_count && vm->sp < FLUX_STACK_SIZE; i++)
+            if (vm->sp + inst->operand_count > FLUX_STACK_SIZE) return -7;
+            for (int i = 0; i < inst->operand_count; i++)
                 vm->stack[vm->sp++] = inst->operands[i];
             break;
         case FLUX_POP:

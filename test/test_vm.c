@@ -435,6 +435,39 @@ TEST(test_push_after_decoding_empty_program) {
     flux_bytecode_free(&bc);
 }
 
+/* A broken sensor gives "not a number". No constraint may call that met. */
+TEST(test_not_a_number_meets_no_constraint) {
+    flux_opcode_t ops[] = {FLUX_ASSERT, FLUX_CHECK, FLUX_VALIDATE, FLUX_REJECT};
+    for (int i = 0; i < 4; i++) {
+        flux_bytecode_t bc;
+        flux_bytecode_init(&bc, 4);
+        flux_bytecode_push(&bc, &(flux_instruction_t){.opcode=FLUX_PUSH, .operand_count=1, .operands={NAN}});
+        flux_bytecode_push(&bc, &(flux_instruction_t){.opcode=ops[i], .operand_count=2, .operands={0.0, 10.0}});
+        flux_vm_t vm;
+        flux_vm_init(&vm, 0);
+        flux_result_t result;
+        ASSERT(flux_vm_execute(&vm, &bc, &result) == 0, "runs");
+        ASSERT(result.constraints_satisfied == 0, "NaN is not satisfied");
+        free(result.trace);
+        flux_vm_destroy(&vm);
+        flux_bytecode_free(&bc);
+    }
+}
+
+TEST(test_push_on_a_full_stack_is_an_error) {
+    flux_bytecode_t bc;
+    flux_bytecode_init(&bc, 4);
+    for (int i = 0; i <= FLUX_STACK_SIZE; i++)
+        flux_bytecode_push(&bc, &(flux_instruction_t){.opcode=FLUX_PUSH, .operand_count=1, .operands={1.0}});
+    flux_vm_t vm;
+    flux_vm_init(&vm, 0);
+    flux_result_t result;
+    ASSERT(flux_vm_execute(&vm, &bc, &result) == -7, "a value that does not fit is not dropped in silence");
+    free(result.trace);
+    flux_vm_destroy(&vm);
+    flux_bytecode_free(&bc);
+}
+
 /* ─────────────────────────────────────────────────────────────────── */
 
 int main(int argc, char **argv) {
@@ -462,6 +495,8 @@ int main(int argc, char **argv) {
     RUN(test_decode_rejects_impossible_count);
     RUN(test_failed_decode_leaves_empty_bytecode);
     RUN(test_push_after_decoding_empty_program);
+    RUN(test_not_a_number_meets_no_constraint);
+    RUN(test_push_on_a_full_stack_is_an_error);
 
     printf("\n=================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);
