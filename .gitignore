@@ -1,3 +1,9 @@
 *.log
 .env
 .DS_Store
+*.o
+*.a
+*.so
+/obj/
+/test_runner
+/build/
