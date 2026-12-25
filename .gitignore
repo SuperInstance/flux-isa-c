@@ -6,4 +6,5 @@
 *.so
 /obj/
 /test_runner
+/envelope_runner
 /build/

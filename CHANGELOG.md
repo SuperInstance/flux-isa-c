@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.0
+
+- New `flux_envelope_seal` and `flux_envelope_open`: an envelope that says which FLUX version a program is for. A sealed program for another version, or a damaged one, is refused.
+
 ## 0.1.1
 
 - The decoder and VM reject malformed programs.
