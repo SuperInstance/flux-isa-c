@@ -46,6 +46,22 @@ static int push_output(flux_vm_t *vm, double val) {
     return 0;
 }
 
+/* Operands are doubles from the program. Range-check before converting:
+   converting NaN or a huge value to int is undefined. */
+static int to_index(double v, int limit, int *out) {
+    if (!(v > -1.0 && v < (double)limit)) return -1;
+    *out = (int)v;
+    return 0;
+}
+
+/* Jump to operand 0. A target equal to the program length ends the program. */
+static int jump_to(const flux_instruction_t *inst, const flux_bytecode_t *bc, int *pc) {
+    int target;
+    if (to_index(inst->operands[0], bc->instruction_count + 1, &target)) return -1;
+    *pc = target - 1; /* the loop adds 1 */
+    return 0;
+}
+
 #define BINOP(vm, op) do { \
     if ((vm)->sp < 2) return -1; \
     double b = (vm)->stack[--(vm)->sp]; \
@@ -68,6 +84,7 @@ int flux_vm_init(flux_vm_t *vm, int trace_cap) {
     vm->trace_cap = trace_cap > 0 ? trace_cap : FLUX_TRACE_DEFAULT;
     vm->trace_buf = (flux_trace_entry_t *)calloc((size_t)vm->trace_cap, sizeof(flux_trace_entry_t));
     if (!vm->trace_buf) return -1;
+    vm->max_steps = FLUX_STEPS_DEFAULT;
     vm->output_cap = 64;
     vm->outputs = (double *)calloc((size_t)vm->output_cap, sizeof(double));
     if (!vm->outputs) { free(vm->trace_buf); vm->trace_buf = NULL; return -1; }
@@ -99,10 +116,14 @@ int flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out
 
     int pc = 0;
     int step = 0;
+    const int max_steps = vm->max_steps > 0 ? vm->max_steps : FLUX_STEPS_DEFAULT;
 
     while (pc < bc->instruction_count && !vm->halted) {
         const flux_instruction_t *inst = &bc->instructions[pc];
         flux_opcode_t op = inst->opcode;
+
+        if (step >= max_steps) return -6;
+        if (inst->operand_count < 0 || inst->operand_count > FLUX_MAX_OPERANDS) return -1;
 
         double before[FLUX_TRACE_SNAPSHOT];
         int before_len = 0;
@@ -167,21 +188,20 @@ int flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out
 
         /* ── Control flow ────────────────────────────────────── */
         case FLUX_JUMP:
-            pc = (inst->operand_count > 0) ? (int)inst->operands[0] - 1 : pc;
+            if (inst->operand_count > 0 && jump_to(inst, bc, &pc)) return -1;
             break;
         case FLUX_BRANCH:
             if (vm->sp < 1) return -1;
             {
                 double cond = vm->stack[--vm->sp];
-                if (cond != 0.0 && inst->operand_count > 0)
-                    pc = (int)inst->operands[0] - 1;
+                if (cond != 0.0 && inst->operand_count > 0 && jump_to(inst, bc, &pc))
+                    return -1;
             }
             break;
         case FLUX_CALL:
             if (vm->csp >= FLUX_CALL_DEPTH) return -3;
             vm->call_stack[vm->csp++] = pc;
-            if (inst->operand_count > 0)
-                pc = (int)inst->operands[0] - 1;
+            if (inst->operand_count > 0 && jump_to(inst, bc, &pc)) return -1;
             break;
         case FLUX_RETURN:
             if (vm->csp <= 0) return -4;
@@ -194,16 +214,16 @@ int flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out
         /* ── Memory / Stack ──────────────────────────────────── */
         case FLUX_LOAD:
             if (inst->operand_count > 0) {
-                int reg = (int)inst->operands[0];
-                if (reg < 0 || reg >= FLUX_REGISTERS) return -1;
+                int reg;
+                if (to_index(inst->operands[0], FLUX_REGISTERS, &reg)) return -1;
                 if (vm->sp >= FLUX_STACK_SIZE) return -1;
                 vm->stack[vm->sp++] = vm->registers[reg];
             }
             break;
         case FLUX_STORE:
             if (inst->operand_count > 0) {
-                int reg = (int)inst->operands[0];
-                if (reg < 0 || reg >= FLUX_REGISTERS) return -1;
+                int reg;
+                if (to_index(inst->operands[0], FLUX_REGISTERS, &reg)) return -1;
                 if (vm->sp < 1) return -1;
                 vm->registers[reg] = vm->stack[--vm->sp];
             }
@@ -243,7 +263,8 @@ int flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out
         case FLUX_CAST:
             /* Truncate top-of-stack to integer */
             if (vm->sp < 1) return -1;
-            vm->stack[vm->sp - 1] = (double)(int64_t)vm->stack[vm->sp - 1];
+            /* trunc() is defined for every double; + 0.0 turns -0 into 0. */
+            vm->stack[vm->sp - 1] = trunc(vm->stack[vm->sp - 1]) + 0.0;
             break;
         case FLUX_PROMOTE:
             /* No-op for doubles (already max precision) */
@@ -339,7 +360,8 @@ int flux_bytecode_init(flux_bytecode_t *bc, int initial_cap) {
 int flux_bytecode_push(flux_bytecode_t *bc, const flux_instruction_t *inst) {
     if (!bc || !inst) return -1;
     if (bc->instruction_count >= bc->capacity) {
-        int new_cap = bc->capacity * 2;
+        /* capacity is 0 after decoding an empty program or after free */
+        int new_cap = bc->capacity > 0 ? bc->capacity * 2 : 32;
         flux_instruction_t *tmp = (flux_instruction_t *)realloc(bc->instructions,
             (size_t)new_cap * sizeof(flux_instruction_t));
         if (!tmp) return -1;

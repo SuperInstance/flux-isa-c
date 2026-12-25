@@ -16,7 +16,15 @@ static int tests_failed = 0;
 } while(0)
 
 #define TEST(name) static void name(void)
-#define RUN(name) do { printf("  %-40s", #name); name(); tests_passed++; printf("PASS\n"); } while(0)
+/* A test counts as passed only if it added no failure. An argument selects one test. */
+static const char *only = NULL;
+#define RUN(name) do { \
+    if (!only || strcmp(only, #name) == 0) { \
+        int failed_before = tests_failed; \
+        printf("  %-40s", #name); fflush(stdout); name(); \
+        if (tests_failed == failed_before) { tests_passed++; printf("PASS\n"); } \
+    } \
+} while(0)
 
 static flux_instruction_t make_inst(flux_opcode_t op, const char *label,
                                      int opc, double o0, double o1, double o2, double o3) {
@@ -304,9 +312,133 @@ TEST(test_disassemble) {
     flux_bytecode_free(&bc);
 }
 
+/* ── Malformed programs ───────────────────────────────────────────── */
+
+/* Run a program of instructions and return the execute() code. */
+static int run_program(const flux_instruction_t *insts, int n) {
+    flux_bytecode_t bc = { .instruction_count = n, .capacity = n,
+                           .instructions = (flux_instruction_t *)insts };
+    flux_vm_t vm;
+    flux_vm_init(&vm, 4);
+    flux_result_t result;
+    int rc = flux_vm_execute(&vm, &bc, &result);
+    free(result.trace);
+    flux_vm_destroy(&vm);
+    return rc;
+}
+
+static int run_one(flux_opcode_t op, int count, double operand) {
+    flux_instruction_t insts[2];
+    insts[0] = make_inst(FLUX_PUSH, NULL, 1, 1.0, 0, 0, 0);
+    insts[1] = make_inst(op, NULL, count, operand, 0, 0, 0);
+    return run_program(insts, 2);
+}
+
+TEST(test_jump_target_out_of_range) {
+    const double bad[] = { -5.0, -1.0, 3.0, 1e30, -1e30, NAN, INFINITY };
+    const flux_opcode_t ops[] = { FLUX_JUMP, FLUX_BRANCH, FLUX_CALL };
+    for (size_t o = 0; o < sizeof(ops) / sizeof(ops[0]); o++)
+        for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+            ASSERT(run_one(ops[o], 1, bad[i]) == -1, "bad target is rejected");
+    ASSERT(run_one(FLUX_JUMP, 1, 2.0) == 0, "jumping to the end stops the program");
+}
+
+TEST(test_register_index_not_a_number) {
+    ASSERT(run_one(FLUX_LOAD, 1, NAN) == -1, "LOAD NaN is rejected");
+    ASSERT(run_one(FLUX_STORE, 1, 1e30) == -1, "STORE 1e30 is rejected");
+}
+
+TEST(test_cast_of_huge_values) {
+    const double values[] = { 1e30, -1e30, NAN, INFINITY, -2.7, -0.5 };
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        flux_instruction_t insts[2];
+        insts[0] = make_inst(FLUX_PUSH, NULL, 1, values[i], 0, 0, 0);
+        insts[1] = make_inst(FLUX_CAST, NULL, 0, 0, 0, 0, 0);
+        ASSERT(run_program(insts, 2) == 0, "CAST runs");
+    }
+}
+
+TEST(test_endless_loop_hits_step_limit) {
+    flux_instruction_t loop = make_inst(FLUX_JUMP, NULL, 1, 0.0, 0, 0, 0);
+    ASSERT(run_program(&loop, 1) == -6, "step limit returns -6");
+}
+
+TEST(test_operand_count_out_of_range) {
+    ASSERT(run_one(FLUX_PUSH, 200, 1.0) == -1, "execute rejects 200 operands");
+    ASSERT(run_one(FLUX_PUSH, -1, 1.0) == -1, "execute rejects -1 operands");
+
+    flux_instruction_t bad = make_inst(FLUX_PUSH, NULL, 200, 1.0, 0, 0, 0);
+    flux_bytecode_t bc = { .instruction_count = 1, .capacity = 1, .instructions = &bad };
+    uint8_t *buf = NULL;
+    ASSERT(flux_bytecode_encode(&bc, &buf) == 0 && buf == NULL, "encode rejects it");
+    char *text = flux_disassemble_all(&bc);
+    ASSERT(text != NULL, "disassembly stays inside the instruction");
+    free(text);
+}
+
+TEST(test_disassemble_into_small_buffer) {
+    flux_instruction_t inst = make_inst(FLUX_PUSH, "a-fairly-long-label", 4, 1, 2, 3, 4);
+    for (size_t size = 1; size < 64; size++) {
+        char *dst = (char *)malloc(size);
+        flux_disassemble(&inst, dst, size);
+        ASSERT(memchr(dst, '\0', size) != NULL, "output is terminated");
+        free(dst);
+    }
+}
+
+TEST(test_disassemble_unterminated_label) {
+    flux_instruction_t *inst = (flux_instruction_t *)calloc(1, sizeof(*inst));
+    inst->opcode = FLUX_NOP;
+    memset(inst->label, 'x', FLUX_LABEL_SIZE);
+    char line[256];
+    flux_disassemble(inst, line, sizeof(line));
+    ASSERT(strstr(line, "NOP") != NULL, "opcode name follows the label");
+    ASSERT(strspn(line, "x") <= FLUX_LABEL_SIZE, "label stops at its field");
+    free(inst);
+}
+
+static void put_header(uint8_t *buf, uint32_t count) {
+    const uint8_t head[8] = { 0x58, 0x55, 0x4C, 0x46, 1, 0, 0, 0 };
+    memcpy(buf, head, 8);
+    for (int i = 0; i < 4; i++) buf[8 + i] = (uint8_t)(count >> (8 * i));
+}
+
+TEST(test_decode_rejects_impossible_count) {
+    const uint32_t counts[] = { 1u, 1000000u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu };
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); i++) {
+        uint8_t buf[12];
+        put_header(buf, counts[i]);
+        flux_bytecode_t bc;
+        ASSERT(flux_bytecode_decode(buf, sizeof(buf), &bc) == -1, "count exceeds the data");
+    }
+}
+
+TEST(test_failed_decode_leaves_empty_bytecode) {
+    const uint8_t junk[4] = { 1, 2, 3, 4 };
+    flux_bytecode_t bc;
+    memset(&bc, 0xAA, sizeof(bc));
+    ASSERT(flux_bytecode_decode(junk, sizeof(junk), &bc) == -2, "bad magic");
+    ASSERT(bc.instructions == NULL && bc.instruction_count == 0, "nothing to free");
+    flux_bytecode_free(&bc);
+}
+
+TEST(test_push_after_decoding_empty_program) {
+    uint8_t buf[12];
+    put_header(buf, 0);
+    flux_bytecode_t bc;
+    ASSERT(flux_bytecode_decode(buf, sizeof(buf), &bc) == 0, "empty program decodes");
+    flux_instruction_t inst = make_inst(FLUX_HALT, NULL, 0, 0, 0, 0, 0);
+    ASSERT(flux_bytecode_push(&bc, &inst) == 0, "push works");
+    ASSERT(bc.instruction_count == 1, "one instruction");
+    flux_bytecode_free(&bc);
+    ASSERT(flux_bytecode_push(&bc, &inst) == 0, "push after free works");
+    flux_bytecode_free(&bc);
+}
+
 /* ─────────────────────────────────────────────────────────────────── */
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc > 1) only = argv[1];
     printf("FLUX ISA VM Tests\n");
     printf("=================\n");
 
@@ -320,6 +452,16 @@ int main(void) {
     RUN(test_call_return);
     RUN(test_encode_decode_roundtrip);
     RUN(test_disassemble);
+    RUN(test_jump_target_out_of_range);
+    RUN(test_register_index_not_a_number);
+    RUN(test_cast_of_huge_values);
+    RUN(test_endless_loop_hits_step_limit);
+    RUN(test_operand_count_out_of_range);
+    RUN(test_disassemble_into_small_buffer);
+    RUN(test_disassemble_unterminated_label);
+    RUN(test_decode_rejects_impossible_count);
+    RUN(test_failed_decode_leaves_empty_bytecode);
+    RUN(test_push_after_decoding_empty_program);
 
     printf("\n=================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

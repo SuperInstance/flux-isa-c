@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
 
 /* Magic: "FLUX" = 0x464C5558 */
 #define FLUX_MAGIC   0x464C5558u
@@ -83,6 +84,8 @@ size_t flux_bytecode_encode(const flux_bytecode_t *bc, uint8_t **out_buf) {
     /* Per instruction: 4 + operand_count*8 + 32 */
     size_t total = 12;
     for (int i = 0; i < bc->instruction_count; i++) {
+        int n = bc->instructions[i].operand_count;
+        if (n < 0 || n > FLUX_MAX_OPERANDS) return 0;
         total += 4 + (size_t)bc->instructions[i].operand_count * 8 + 32;
     }
 
@@ -118,7 +121,12 @@ size_t flux_bytecode_encode(const flux_bytecode_t *bc, uint8_t **out_buf) {
 /* ── Decode ───────────────────────────────────────────────────────── */
 
 int flux_bytecode_decode(const uint8_t *buf, size_t len, flux_bytecode_t *bc) {
-    if (!buf || !bc) return -1;
+    if (!bc) return -1;
+    /* Leave *bc safe to free whatever happens below. */
+    bc->instructions = NULL;
+    bc->instruction_count = 0;
+    bc->capacity = 0;
+    if (!buf) return -1;
 
     const uint8_t *p = buf;
     const uint8_t *end = buf + len;
@@ -133,6 +141,10 @@ int flux_bytecode_decode(const uint8_t *buf, size_t len, flux_bytecode_t *bc) {
 
     uint32_t count;
     if (read_u32(&p, end, &count)) return -1;
+
+    /* Every instruction takes at least 4 bytes plus its label. */
+    if (count > (size_t)(end - p) / (4 + FLUX_LABEL_SIZE) || count > INT_MAX) return -1;
+    if (count == 0) return 0;
 
     bc->capacity = (int)count;
     bc->instruction_count = (int)count;

@@ -7,6 +7,7 @@ Edge-deployable constraint VM. Zero dependencies, pure C99.
 ```sh
 make                # builds libflux.a and libflux.so
 make test           # builds and runs unit tests
+make sanitize       # tests and fuzzer under ASan and UBSan
 make clean          # remove build artifacts
 ```
 
@@ -78,7 +79,7 @@ free(buf);
 flux_bytecode_free(&bc2);
 ```
 
-Binary format: `FLUX` magic (0x464C5558) + version header + instruction stream.
+Binary format: magic 0x464C5558 (little-endian, so the file starts `XULF`) + version header + instruction stream. The decoder rejects malformed programs.
 
 ### Disassembly
 
@@ -99,18 +100,21 @@ free(text);
 - **Call stack**: 64-entry depth
 - **Registers**: 16 general-purpose `double` registers (LOAD/STORE)
 - **Trace buffer**: configurable, default 1024 entries
-- **Outputs**: dynamically grown output stream via SNAP/DUMP
+- **Outputs**: stream written by SNAP/DUMP. The result holds the first 64.
+- **Step limit**: `vm.max_steps`, 1,000,000 by default
+- **Full stack**: PUSH drops the values that do not fit
 
 ## Return Codes
 
 | Code | Meaning |
 |------|---------|
 | 0    | Success |
-| -1   | Stack overflow/underflow or invalid state |
+| -1   | Stack overflow/underflow, or a jump target, register or operand count out of range |
 | -2   | Division by zero |
 | -3   | Call stack overflow |
 | -4   | Call stack underflow (RETURN with empty call stack) |
 | -5   | Unknown opcode |
+| -6   | Step limit reached |
 
 ## License
 
