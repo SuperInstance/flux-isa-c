@@ -99,6 +99,7 @@ typedef struct {
 #define FLUX_CALL_DEPTH    64
 #define FLUX_TRACE_DEFAULT 1024
 #define FLUX_REGISTERS     16
+#define FLUX_STEPS_DEFAULT 1000000
 
 typedef struct {
     double          stack[FLUX_STACK_SIZE];
@@ -116,13 +117,16 @@ typedef struct {
     int             output_count;
     int             output_cap;
     int             flags;          /* runtime flags */
+    int             max_steps;      /* instruction limit per execute; set by init */
 } flux_vm_t;
 
 /* ── API ──────────────────────────────────────────────────────────── */
 
 /* Initialise a VM. trace_cap = 0 → use default (1024). */
 int  flux_vm_init(flux_vm_t *vm, int trace_cap);
-/* Execute bytecode on vm, result written to *out. Returns 0 on success. */
+/* Execute bytecode on vm, result written to *out. Returns 0 on success.
+   Returns -6 after vm->max_steps instructions. init sets FLUX_STEPS_DEFAULT;
+   a value <= 0 means the default. Returns -7 if PUSH does not fit on the stack. */
 int  flux_vm_execute(flux_vm_t *vm, const flux_bytecode_t *bc, flux_result_t *out);
 /* Release VM resources. */
 void flux_vm_destroy(flux_vm_t *vm);

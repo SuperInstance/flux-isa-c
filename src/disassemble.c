@@ -1,4 +1,5 @@
 #include "flux.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,22 +47,33 @@ static const char *opcode_name(flux_opcode_t op) {
     }
 }
 
+/* snprintf returns the length it wanted to write, so clamp before adding. */
+static void append(char *dst, size_t size, size_t *used, const char *fmt, ...) {
+    if (*used + 1 >= size) return;
+    va_list args;
+    va_start(args, fmt);
+    int n = vsnprintf(dst + *used, size - *used, fmt, args);
+    va_end(args);
+    if (n < 0) return;
+    *used += (size_t)n < size - *used ? (size_t)n : size - *used - 1;
+}
+
 void flux_disassemble(const flux_instruction_t *inst, char *dst, size_t dst_size) {
     if (!inst || !dst || dst_size == 0) return;
 
-    int written = 0;
+    size_t used = 0;
+    dst[0] = '\0';
 
     if (inst->label[0]) {
-        written += snprintf(dst + written, dst_size - (size_t)written,
-                            "%-10s ", inst->label);
+        /* The label field need not be terminated. */
+        append(dst, dst_size, &used, "%-10.*s ", FLUX_LABEL_SIZE, inst->label);
     }
 
-    written += snprintf(dst + written, dst_size - (size_t)written,
-                        "%-10s 0x%02X", opcode_name(inst->opcode), (unsigned)inst->opcode);
+    append(dst, dst_size, &used, "%-10s 0x%02X",
+           opcode_name(inst->opcode), (unsigned)inst->opcode);
 
-    for (int i = 0; i < inst->operand_count && written < (int)dst_size - 1; i++) {
-        written += snprintf(dst + written, dst_size - (size_t)written,
-                            " %.6g", inst->operands[i]);
+    for (int i = 0; i < inst->operand_count && i < FLUX_MAX_OPERANDS; i++) {
+        append(dst, dst_size, &used, " %.6g", inst->operands[i]);
     }
 }
 
