@@ -81,6 +81,26 @@ flux_bytecode_free(&bc2);
 
 Binary format: magic 0x464C5558 (little-endian, so the file starts `XULF`) + version header + instruction stream. The decoder rejects malformed programs.
 
+### Envelope
+
+Five FLUX versions use the same numbers for different things. An envelope says which version a program is for.
+
+```c
+uint8_t *sealed;
+size_t n = flux_envelope_seal(&bc, &sealed);
+
+flux_bytecode_t again;
+uint8_t dialect;
+int rc = flux_envelope_open(sealed, n, &again, &dialect);
+if (rc != FLUX_ENVELOPE_OK)
+    fprintf(stderr, "%s (dialect %s)\n", flux_envelope_strerror(rc), flux_dialect_name(dialect));
+
+free(sealed);
+flux_bytecode_free(&again);
+```
+
+It refuses other versions, damage and bare programs. Its CRC finds accidents, not attackers. [The specification](https://github.com/SuperInstance/flux-isa/blob/main/docs/ENVELOPE.md).
+
 ### Disassembly
 
 ```c
@@ -102,7 +122,7 @@ free(text);
 - **Trace buffer**: configurable, default 1024 entries
 - **Outputs**: stream written by SNAP/DUMP. The result holds the first 64.
 - **Step limit**: `vm.max_steps`, 1,000,000 by default
-- **Full stack**: PUSH drops the values that do not fit
+- **Full stack**: a PUSH that does not fit is an error (-7)
 
 ## Return Codes
 
@@ -115,6 +135,7 @@ free(text);
 | -4   | Call stack underflow (RETURN with empty call stack) |
 | -5   | Unknown opcode |
 | -6   | Step limit reached |
+| -7   | PUSH does not fit on the stack |
 
 ## License
 

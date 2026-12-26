@@ -138,6 +138,39 @@ size_t flux_bytecode_encode(const flux_bytecode_t *bc, uint8_t **out_buf);
 int    flux_bytecode_decode(const uint8_t *buf, size_t len, flux_bytecode_t *bc);
 void   flux_bytecode_free(flux_bytecode_t *bc);
 
+/* ── Envelope ─────────────────────────────────────────────────────── */
+
+/* The envelope says which FLUX version a program is for. The five versions use
+   the same opcode numbers for different things. It goes around the bytes of
+   flux_bytecode_encode. Its CRC finds accidents, not attackers. */
+
+#define FLUX_ENVELOPE_VERSION 1
+#define FLUX_ENVELOPE_HEADER  16
+#define FLUX_DIALECT          4    /* this version */
+
+#define FLUX_ENVELOPE_OK              0
+#define FLUX_ENVELOPE_BAD_ARGUMENT  (-1)
+#define FLUX_ENVELOPE_BAD_MAGIC     (-2)
+#define FLUX_ENVELOPE_BAD_VERSION   (-3)
+#define FLUX_ENVELOPE_NOT_ZERO      (-4)
+#define FLUX_ENVELOPE_WRONG_DIALECT (-5)
+#define FLUX_ENVELOPE_BAD_LENGTH    (-6)
+#define FLUX_ENVELOPE_BAD_CRC       (-7)
+#define FLUX_ENVELOPE_BAD_PAYLOAD   (-8)
+
+/* Returns a malloc'd buffer in *out_buf and its length; caller must free.
+   Returns 0 on failure. */
+size_t flux_envelope_seal(const flux_bytecode_t *bc, uint8_t **out_buf);
+/* Returns FLUX_ENVELOPE_OK and fills *bc (free it with flux_bytecode_free), or
+   one of the codes above and leaves *bc empty. Never accepts a bare program.
+   dialect may be NULL; otherwise it gets the envelope's dialect byte, or 0 if
+   the envelope was refused before that byte was looked at. */
+int flux_envelope_open(const uint8_t *buf, size_t len, flux_bytecode_t *bc,
+                       uint8_t *dialect);
+/* "python", "std", "edge", "c", "mini" or "unknown". */
+const char *flux_dialect_name(uint8_t dialect);
+const char *flux_envelope_strerror(int code);
+
 /* Disassemble one instruction into human-readable dst (dst_size bytes). */
 void flux_disassemble(const flux_instruction_t *inst, char *dst, size_t dst_size);
 /* Disassemble an entire bytecode block, returns malloc'd string. */
